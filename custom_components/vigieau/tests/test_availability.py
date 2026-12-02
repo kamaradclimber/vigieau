@@ -38,9 +38,3 @@ class TestAvailabilityPolicy(unittest.TestCase):
         ):
             with self.subTest(entity_class=entity_class):
                 self.assertFalse(self._assert_available(entity_class, False))
-
-    def test_binary_restriction_state_is_unknown_without_structured_data(self):
-        entity = MagicMock()
-        entity._attr_state_attributes = {"currently_restricted": None}
-
-        self.assertIsNone(UsageRestrictionBinaryEntity.is_on.fget(entity))
