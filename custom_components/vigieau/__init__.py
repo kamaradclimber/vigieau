@@ -63,12 +63,6 @@ MIGRATED_FROM_VERSION_6 = "migrated_from_version_6"
 LAST_SUCCESS_KEY = "last_successful_refresh"
 STALE_DATA_AFTER = timedelta(hours=24)
 
-MUNICIPAL_DECREE_ONLY_KEY = "_municipal_decree_only"
-MUNICIPAL_DECREE_FILE_KEY = "arreteMunicipalCheminFichier"
-MUNICIPAL_DECREE_UNKNOWN_REASON = (
-    "Only a municipal decree is available; structured restriction data is unknown."
-)
-
 
 def _stale_issue_id(config_entry_id: str) -> str:
     return f"stale_data_{config_entry_id}"
@@ -468,27 +462,6 @@ def validate_vigieau_data(data) -> dict:
         )
 
     severity = data.get("niveauGravite")
-    municipal_decree = data.get(MUNICIPAL_DECREE_FILE_KEY)
-    if (
-        data.get("id") is None
-        and data.get("type") in ("AEP", "SUP", "SOU")
-        and isinstance(municipal_decree, str)
-        and municipal_decree.strip()
-        and severity is None
-        and data.get("usages") in (None, [])
-    ):
-        # The API sometimes returns only a municipal decree PDF instead of a
-        # structured zone. Do not pretend this means there are no restrictions.
-        _LOGGER.warning(
-            "Vigieau returned only a municipal decree for zone type %s; "
-            "individual restrictions cannot be determined from this response",
-            data.get("type"),
-        )
-        data["usages"] = []
-        data[MUNICIPAL_DECREE_ONLY_KEY] = True
-        data["_numeric_state_value"] = None
-        return data
-
     if severity not in ALERT_LEVEL_NUMERIC_MAP:
         raise VigieauAPIError(
             f"Malformed response from Vigieau API: unknown severity {severity!r}",
@@ -662,10 +635,6 @@ class AlertLevelEntity(CoordinatorEntity, SensorEntity):
 
         self._attr_device_info = self.build_device()
 
-    async def async_added_to_hass(self) -> None:
-        await super().async_added_to_hass()
-        self._handle_coordinator_update()
-
     @property
     def available(self) -> bool:
         """Keep the last known value visible while a refresh fails."""
@@ -718,22 +687,6 @@ class AlertLevelEntity(CoordinatorEntity, SensorEntity):
             return
         self._attr_translation_placeholders = self._build_translation_placeholders()
         self._attr_device_info = self.build_device()
-
-        if self.coordinator.data.get(MUNICIPAL_DECREE_ONLY_KEY):
-            self.numeric_state_value = None
-            self._attr_native_value = None
-            self._attr_icon = "mdi:help-circle-outline"
-            self._attr_state_attributes = {
-                "data_status": "unknown",
-                "unknown_reason": MUNICIPAL_DECREE_UNKNOWN_REASON,
-            }
-            self.enrich_attributes(
-                self.coordinator.data, MUNICIPAL_DECREE_FILE_KEY, "source"
-            )
-            self.async_write_ha_state()
-            return
-
-        self._attr_state_attributes = {}
         self.numeric_state_value = self.coordinator.data["_numeric_state_value"]
 
         if self._numeric_state:
@@ -772,10 +725,6 @@ class AlertLevelEntity(CoordinatorEntity, SensorEntity):
 
 class RestrictionMixin:
     """Shared logic for restriction entities (string sensors and binary sensors)"""
-
-    async def async_added_to_hass(self) -> None:
-        await super().async_added_to_hass()
-        self._handle_coordinator_update()
 
     @property
     def available(self) -> bool:
@@ -972,27 +921,13 @@ class RestrictionMixin:
             return
         self._cancel_timer()
         self._attr_device_info = self.build_device()
-        self._attr_state_attributes = {}
+        self._attr_state_attributes = self._attr_state_attributes or {}
         self._restrictions = []
         self._time_restrictions = {}
         self._extracted_time_range = None
         self._attr_translation_placeholders = {
             "city": self._config_entry.data.get(CONF_CITY)
         }
-        if self.coordinator.data.get(MUNICIPAL_DECREE_ONLY_KEY):
-            self._attr_state_attributes = {
-                "currently_restricted": None,
-                "restriction": None,
-                "data_status": "unknown",
-                "unknown_reason": MUNICIPAL_DECREE_UNKNOWN_REASON,
-            }
-            self.enrich_attributes(
-                self.coordinator.data, MUNICIPAL_DECREE_FILE_KEY, "source"
-            )
-            self._on_restrictions_updated(None)
-            self.async_write_ha_state()
-            return
-
         for usage in self.coordinator.data["usages"]:
             if self._config.match(usage):
                 self._attr_state_attributes = self._attr_state_attributes or {}
@@ -1134,23 +1069,10 @@ class UsageRestrictionBinaryEntity(RestrictionMixin, CoordinatorEntity, BinarySe
 
     @property
     def is_on(self):
-        if not self._attr_state_attributes:
-            return True
-        currently_restricted = self._attr_state_attributes.get(
-            "currently_restricted", True
-        )
-        if currently_restricted is None:
-            return None
-        return not currently_restricted
+        return not self._attr_state_attributes.get("currently_restricted", True) if self._attr_state_attributes else True
 
     @property
     def icon(self):
-        if self._attr_state_attributes:
-            currently_restricted = self._attr_state_attributes.get(
-                "currently_restricted"
-            )
-            if currently_restricted is None:
-                return "mdi:help-circle-outline"
-            if currently_restricted:
-                return "mdi:water-off"
+        if self._attr_state_attributes and self._attr_state_attributes.get("currently_restricted"):
+            return "mdi:water-off"
         return "mdi:water-check"

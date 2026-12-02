@@ -33,21 +33,6 @@ class TestPayloadValidation(unittest.TestCase):
     def test_payload_must_be_an_object(self):
         self.assert_invalid([])
 
-    def test_municipal_decree_only_payload_is_accepted_as_unknown(self):
-        municipal_decree = "https://example.test/municipal-decree.pdf"
-        data = validate_vigieau_data(
-            {
-                "id": None,
-                "type": "AEP",
-                "arreteMunicipalCheminFichier": municipal_decree,
-            }
-        )
-
-        self.assertTrue(data["_municipal_decree_only"])
-        self.assertEqual(data["usages"], [])
-        self.assertIsNone(data["_numeric_state_value"])
-        self.assertEqual(data["arreteMunicipalCheminFichier"], municipal_decree)
-
     def test_severity_must_be_known(self):
         data = payload()
         data["niveauGravite"] = "valeur-inconnue"
