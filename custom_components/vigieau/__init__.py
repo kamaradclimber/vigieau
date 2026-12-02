@@ -178,6 +178,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             hass, dict(entry.data), entry.entry_id
         )
 
+    # Fetch the initial data before forwarding platforms. Home Assistant handles
+    # ConfigEntryNotReady raised here by retrying the config entry setup; raising
+    # it from a platform setup is no longer supported.
+    coordinator = hass.data[DOMAIN][entry.entry_id]["vigieau_coordinator"]
+    await coordinator.async_config_entry_first_refresh()
+
     # will make sure async_setup_entry from sensor.py and binary_sensor.py are called
     await hass.config_entries.async_forward_entry_setups(
         entry, [Platform.SENSOR, Platform.BINARY_SENSOR]
