@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "decrees": {
+    "d39b000731d5bfd93d3c5619b969d97b4f8bb12023c3e75ffd7602073a7a93b4": {
+      "commune_codes": ["42143"],
+      "title": "Mizérieux municipal order 25-2026",
+      "signed_date": "2026-10-30",
+      "scope": "Uses of water from the drinking-water network",
+      "summary": "Only human consumption and hygiene, public safety and sanitation, animal watering, and market-gardening plantations are allowed. All other uses are prohibited.",
+      "validity": "Until the water resources recover sufficiently to maintain drinking-water reserves.",
+      "zone_types": {
+        "AEP": {
+          "alert_level": null,
+          "default": "prohibited",
+          "exceptions": {
+            "animals": "allowed",
+            "fields": "allowed"
+          }
+        }
+      }
+    }
+  }
+}
