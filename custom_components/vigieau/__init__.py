@@ -35,6 +35,17 @@ from homeassistant.util import dt as dt_util
 
 from .api import VigieauAPI, VigieauAPIError
 from .config_flow import get_insee_code_fromcoord, SetupConfigFlow
+from .municipal_decrees import (
+    MUNICIPAL_DECREE_FILE_KEY,
+    MUNICIPAL_DECREE_ONLY_KEY,
+    MUNICIPAL_DECREE_RULES_KEY,
+    MUNICIPAL_DECREE_SHA256_KEY,
+    async_download_municipal_pdf_sha256,
+    find_municipal_decree_rules,
+    is_municipal_decree_only,
+    load_municipal_decree_database,
+    municipal_sensor_status,
+)
 from .const import (
     CONF_CITY,
     CONF_INSEE_CODE,
@@ -62,6 +73,14 @@ MIGRATED_FROM_VERSION_6 = "migrated_from_version_6"
 
 LAST_SUCCESS_KEY = "last_successful_refresh"
 STALE_DATA_AFTER = timedelta(hours=24)
+
+MUNICIPAL_DECREE_UNKNOWN_REASON = (
+    "Only a municipal decree is available; structured restriction data is unknown."
+)
+MUNICIPAL_ALERT_LEVEL_UNKNOWN_REASON = (
+    "The municipal decree does not specify an alert level."
+)
+MUNICIPAL_PDF_HASH_CACHE_TTL = timedelta(hours=6)
 
 
 def _stale_issue_id(config_entry_id: str) -> str:
@@ -248,6 +267,8 @@ class VigieauAPICoordinator(DataUpdateCoordinator):
         )
         self._last_success_at = None
         self._location = None
+        self._municipal_decree_database = None
+        self._municipal_pdf_cache = {}
 
     def location(self) -> dict:
         """
@@ -325,6 +346,76 @@ class VigieauAPICoordinator(DataUpdateCoordinator):
             },
         )
 
+    async def _async_resolve_municipal_decree(
+        self, data: dict, commune_code: str, zone_type: str, session
+    ) -> None:
+        """Hash a municipal PDF and attach matching curated rules, if any."""
+        if not is_municipal_decree_only(data) or data.get("type") != zone_type:
+            return
+
+        url = data[MUNICIPAL_DECREE_FILE_KEY]
+        cache_key = (url, str(commune_code), zone_type)
+        now = dt_util.utcnow()
+        cached = self._municipal_pdf_cache.get(cache_key)
+        if cached is not None and now - cached[0] < MUNICIPAL_PDF_HASH_CACHE_TTL:
+            checksum, rules = cached[1], cached[2]
+        else:
+            try:
+                checksum = await async_download_municipal_pdf_sha256(session, url)
+            except (
+                aiohttp.ClientError,
+                TimeoutError,
+                OSError,
+                TypeError,
+                ValueError,
+            ) as err:
+                _LOGGER.warning(
+                    "Unable to download municipal decree PDF for commune %s: %s",
+                    commune_code,
+                    err,
+                )
+                self._municipal_pdf_cache[cache_key] = (now, None, None)
+                return
+
+            if self._municipal_decree_database is None:
+                try:
+                    self._municipal_decree_database = (
+                        await self.hass.async_add_executor_job(
+                            load_municipal_decree_database
+                        )
+                    )
+                except (OSError, json.JSONDecodeError, ValueError) as err:
+                    _LOGGER.error("Unable to load municipal decree rules: %s", err)
+                    self._municipal_decree_database = {}
+
+            rules = find_municipal_decree_rules(
+                self._municipal_decree_database,
+                checksum,
+                str(commune_code),
+                zone_type,
+            )
+            self._municipal_pdf_cache[cache_key] = (now, checksum, rules)
+            if rules is None:
+                _LOGGER.warning(
+                    "No curated rules for municipal decree SHA-256 %s "
+                    "(commune=%s, zone_type=%s)",
+                    checksum,
+                    commune_code,
+                    zone_type,
+                )
+            else:
+                _LOGGER.info(
+                    "Matched municipal decree SHA-256 %s for commune %s, zone type %s",
+                    checksum,
+                    commune_code,
+                    zone_type,
+                )
+
+        if checksum is not None:
+            data[MUNICIPAL_DECREE_SHA256_KEY] = checksum
+        if rules is not None:
+            data[MUNICIPAL_DECREE_RULES_KEY] = rules
+
     async def update_method(self):
         """Fetch data from API endpoint."""
         try:
@@ -366,6 +457,9 @@ class VigieauAPICoordinator(DataUpdateCoordinator):
             try:
                 # TODO(kamaradclimber): there 4 supported profils: particulier, entreprise, collectivite and exploitation
                 data = await vigieau.get_data(lat, long, city_code, "particulier", zone_type)
+                await self._async_resolve_municipal_decree(
+                    data, city_code, zone_type, session
+                )
                 data = validate_vigieau_data(data)
             except VigieauAPIError as e:
                 if not self.last_update_success:
@@ -462,6 +556,14 @@ def validate_vigieau_data(data) -> dict:
         )
 
     severity = data.get("niveauGravite")
+    if is_municipal_decree_only(data):
+        # The API sometimes returns only a municipal decree PDF instead of a
+        # structured zone. Preserve this marker unless local rules were matched.
+        data["usages"] = []
+        data[MUNICIPAL_DECREE_ONLY_KEY] = True
+        data["_numeric_state_value"] = None
+        return data
+
     if severity not in ALERT_LEVEL_NUMERIC_MAP:
         raise VigieauAPIError(
             f"Malformed response from Vigieau API: unknown severity {severity!r}",
@@ -635,6 +737,10 @@ class AlertLevelEntity(CoordinatorEntity, SensorEntity):
 
         self._attr_device_info = self.build_device()
 
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self._handle_coordinator_update()
+
     @property
     def available(self) -> bool:
         """Keep the last known value visible while a refresh fails."""
@@ -687,6 +793,31 @@ class AlertLevelEntity(CoordinatorEntity, SensorEntity):
             return
         self._attr_translation_placeholders = self._build_translation_placeholders()
         self._attr_device_info = self.build_device()
+
+        if self.coordinator.data.get(MUNICIPAL_DECREE_ONLY_KEY):
+            self.numeric_state_value = None
+            self._attr_native_value = None
+            self._attr_icon = "mdi:help-circle-outline"
+            rules = self.coordinator.data.get(MUNICIPAL_DECREE_RULES_KEY)
+            self._attr_state_attributes = {
+                "data_status": "unknown",
+                "unknown_reason": MUNICIPAL_ALERT_LEVEL_UNKNOWN_REASON,
+                "municipal_rules_status": "matched" if rules else "unknown",
+            }
+            if rules:
+                for key in ("title", "scope", "validity", "summary"):
+                    if key in rules:
+                        self._attr_state_attributes[f"municipal_decree_{key}"] = rules[key]
+            checksum = self.coordinator.data.get(MUNICIPAL_DECREE_SHA256_KEY)
+            if checksum is not None:
+                self._attr_state_attributes["municipal_decree_sha256"] = checksum
+            self.enrich_attributes(
+                self.coordinator.data, MUNICIPAL_DECREE_FILE_KEY, "source"
+            )
+            self.async_write_ha_state()
+            return
+
+        self._attr_state_attributes = {}
         self.numeric_state_value = self.coordinator.data["_numeric_state_value"]
 
         if self._numeric_state:
@@ -725,6 +856,10 @@ class AlertLevelEntity(CoordinatorEntity, SensorEntity):
 
 class RestrictionMixin:
     """Shared logic for restriction entities (string sensors and binary sensors)"""
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self._handle_coordinator_update()
 
     @property
     def available(self) -> bool:
@@ -921,13 +1056,54 @@ class RestrictionMixin:
             return
         self._cancel_timer()
         self._attr_device_info = self.build_device()
-        self._attr_state_attributes = self._attr_state_attributes or {}
+        self._attr_state_attributes = {}
         self._restrictions = []
         self._time_restrictions = {}
         self._extracted_time_range = None
         self._attr_translation_placeholders = {
             "city": self._config_entry.data.get(CONF_CITY)
         }
+        if self.coordinator.data.get(MUNICIPAL_DECREE_ONLY_KEY):
+            rules = self.coordinator.data.get(MUNICIPAL_DECREE_RULES_KEY)
+            status = (
+                municipal_sensor_status(rules, self._config.key) if rules else None
+            )
+            self._attr_state_attributes = {
+                "data_status": "mapped" if status is not None else "unknown",
+                "municipal_rules_status": "matched" if rules else "unknown",
+            }
+            if rules:
+                for key in ("title", "scope", "validity", "summary"):
+                    if key in rules:
+                        self._attr_state_attributes[f"municipal_decree_{key}"] = rules[key]
+            checksum = self.coordinator.data.get(MUNICIPAL_DECREE_SHA256_KEY)
+            if checksum is not None:
+                self._attr_state_attributes["municipal_decree_sha256"] = checksum
+            self.enrich_attributes(
+                self.coordinator.data, MUNICIPAL_DECREE_FILE_KEY, "source"
+            )
+
+            if status is None:
+                self._attr_state_attributes.update(
+                    {
+                        "currently_restricted": None,
+                        "restriction": None,
+                        "unknown_reason": MUNICIPAL_DECREE_UNKNOWN_REASON,
+                    }
+                )
+                self._on_restrictions_updated(None)
+                self.async_write_ha_state()
+                return
+
+            self._restrictions = [] if status == "allowed" else ["Interdit"]
+            native_value = self.compute_native_value()
+            self._attr_state_attributes["restriction"] = native_value
+            self._attr_state_attributes["municipal_restriction_status"] = status
+            self._update_dynamic_attributes()
+            self._on_restrictions_updated(native_value)
+            self.async_write_ha_state()
+            return
+
         for usage in self.coordinator.data["usages"]:
             if self._config.match(usage):
                 self._attr_state_attributes = self._attr_state_attributes or {}
@@ -1069,10 +1245,23 @@ class UsageRestrictionBinaryEntity(RestrictionMixin, CoordinatorEntity, BinarySe
 
     @property
     def is_on(self):
-        return not self._attr_state_attributes.get("currently_restricted", True) if self._attr_state_attributes else True
+        if not self._attr_state_attributes:
+            return True
+        currently_restricted = self._attr_state_attributes.get(
+            "currently_restricted", True
+        )
+        if currently_restricted is None:
+            return None
+        return not currently_restricted
 
     @property
     def icon(self):
-        if self._attr_state_attributes and self._attr_state_attributes.get("currently_restricted"):
-            return "mdi:water-off"
+        if self._attr_state_attributes:
+            currently_restricted = self._attr_state_attributes.get(
+                "currently_restricted"
+            )
+            if currently_restricted is None:
+                return "mdi:help-circle-outline"
+            if currently_restricted:
+                return "mdi:water-off"
         return "mdi:water-check"
