@@ -753,16 +753,23 @@ class AlertLevelEntity(CoordinatorEntity, SensorEntity):
                 self._attr_state_attributes[key_target] = data[key_source]
 
     def build_device(self) -> DeviceInfo:
-        data = self._config_entry.data
-        if self.coordinator.location is not None:
-            data = self.coordinator.location()
+        data = self.coordinator.location() or self._config_entry.data
+        # The persisted coordinator location omits DEVICE_ID_KEY. Keep the
+        # config-entry identifier as the canonical device ID so alert entities
+        # stay grouped with restriction entities after the initial refresh.
+        device_id = (
+            self._config_entry.data.get(DEVICE_ID_KEY)
+            or data.get(DEVICE_ID_KEY)
+            or data.get(CONF_INSEE_CODE)
+            or self._config_entry.data.get(CONF_INSEE_CODE)
+        )
         return DeviceInfo(
             name=f"{NAME} {data.get(CONF_CITY)} {zone_type_to_str(data.get(CONF_ZONE_TYPE))}",
             entry_type=DeviceEntryType.SERVICE,
             identifiers={
                 (
                     DOMAIN,
-                    str(data.get(DEVICE_ID_KEY)),
+                    str(device_id),
                 )
             },
             manufacturer=NAME,
