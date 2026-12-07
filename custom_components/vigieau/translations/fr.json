@@ -383,6 +383,22 @@
     "stale_data": {
       "title": "Données Vigieau obsolètes",
       "description": "Aucune actualisation réussie pour {city} depuis le {last_success} ({hours} heures). Vérifiez l'API Vigieau et votre connexion Internet."
+    },
+    "orphaned_device": {
+      "title": "Appareil Vigieau obsolète d'une ancienne version — {device_name}",
+      "description": "L'appareil vide {device_name} a été créé par une ancienne version de Vigieau et peut être supprimé.",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Supprimer l'appareil obsolète ?",
+            "description": "Confirmez la suppression de l'appareil vide {device_name}.",
+            "data": {}
+          }
+        },
+        "abort": {
+          "device_not_empty": "Cet appareil possède maintenant des entités et n'a pas été supprimé. Rechargez l'intégration Vigieau une fois ces entités déplacées."
+        }
+      }
     }
   }
 }

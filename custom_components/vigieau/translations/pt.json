@@ -383,6 +383,22 @@
     "stale_data": {
       "title": "Dados do Vigieau desatualizados",
       "description": "Nenhuma atualização bem-sucedida para {city} desde {last_success} ({hours} horas). Verifique a API do Vigieau e a sua ligação à Internet."
+    },
+    "orphaned_device": {
+      "title": "Dispositivo Vigieau obsoleto de uma versão anterior — {device_name}",
+      "description": "O dispositivo vazio {device_name} foi criado por uma versão antiga do Vigieau e pode ser removido.",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Remover o dispositivo obsoleto?",
+            "description": "Confirme a remoção do dispositivo vazio {device_name}.",
+            "data": {}
+          }
+        },
+        "abort": {
+          "device_not_empty": "Este dispositivo agora tem entidades e não foi removido. Recarregue a integração Vigieau depois de essas entidades terem sido movidas."
+        }
+      }
     }
   }
 }

@@ -35,6 +35,7 @@ from homeassistant.util import dt as dt_util
 
 from .api import VigieauAPI, VigieauAPIError
 from .config_flow import get_insee_code_fromcoord, SetupConfigFlow
+from .device_repairs import async_check_orphaned_devices
 from .municipal_decrees import (
     MUNICIPAL_DECREE_FILE_KEY,
     MUNICIPAL_DECREE_ONLY_KEY,
@@ -207,6 +208,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await hass.config_entries.async_forward_entry_setups(
         entry, [Platform.SENSOR, Platform.BINARY_SENSOR]
     )
+
+    # Check after entity setup so legacy devices are only offered for removal
+    # once their entities have moved to the correct device.
+    async_check_orphaned_devices(hass, entry)
 
     # subscribe to config updates
     entry.async_on_unload(entry.add_update_listener(update_entry))

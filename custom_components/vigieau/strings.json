@@ -383,6 +383,22 @@
     "stale_data": {
       "title": "Vigieau data is stale",
       "description": "No successful refresh for {city} since {last_success} ({hours} hours). Check the Vigieau API and your internet connection."
+    },
+    "orphaned_device": {
+      "title": "Obsolete Vigieau device from an older version — {device_name}",
+      "description": "The empty device {device_name} was created by an older Vigieau version and can be removed.",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Remove the obsolete device?",
+            "description": "Confirm removal of the empty device {device_name}.",
+            "data": {}
+          }
+        },
+        "abort": {
+          "device_not_empty": "This device now has entities and was not removed. Reload the Vigieau integration after those entities have moved."
+        }
+      }
     }
   }
 }
